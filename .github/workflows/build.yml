@@ -48,13 +48,46 @@ jobs:
       run: ruff format --check .
 
     - name: Run Tests
-      run: pytest -q --tb=short
+      run: pytest -q --tb=short --ignore=tests/e2e
 
     - name: Import Smoke Test
       run: python -c "from app import create_app; create_app()"
 
+  # -------------------------------------------------------------
+  # E2E: headless Chromium Playwright browser suite. Runs in
+  # parallel with verify so lint/unit checks stay fast.
+  # -------------------------------------------------------------
+  e2e:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    - name: Cache pip
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/pip
+        key: pip-e2e-${{ runner.os }}-py311-${{ hashFiles('requirements.txt', 'requirements-dev.txt', 'requirements-e2e.txt') }}
+        restore-keys: |
+          pip-e2e-${{ runner.os }}-py311-
+
+    - name: Install Dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt -r requirements-dev.txt -r requirements-e2e.txt
+        python -m playwright install --with-deps chromium
+
+    - name: Run Playwright E2E Tests
+      run: pytest tests/e2e -q --tb=short
+
   build:
-    needs: verify
+    needs: [verify, e2e]
     strategy:
       fail-fast: false
       matrix:

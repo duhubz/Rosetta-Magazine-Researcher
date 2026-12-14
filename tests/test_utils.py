@@ -1,6 +1,7 @@
 """Tests for app.utils: get_safe_path, safe_name, atomic writes."""
 
 import os
+import sys
 
 import pytest
 
@@ -111,7 +112,10 @@ def test_atomic_write_overwrites_existing(tmp_path):
     assert target.read_text(encoding="utf-8") == "new"
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses permission checks")
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="POSIX directory permissions required and non-root",
+)
 def test_atomic_write_interrupted_leaves_original_intact(tmp_path):
     """If the temp-file write fails (read-only dir), the original survives."""
     ro_dir = tmp_path / "ro"

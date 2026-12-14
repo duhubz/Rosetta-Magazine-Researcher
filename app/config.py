@@ -59,6 +59,7 @@ def _default_config() -> dict[str, Any]:
             "timeout_seconds": 60,
             "catalog_fetch_timeout": 10,
             "cover_fetch_timeout": 5,
+            "max_concurrent": 3,
         },
         "heartbeat": {
             "shutdown_after_idle_seconds": 180,
@@ -71,6 +72,9 @@ def _default_config() -> dict[str, Any]:
         },
         "pdf_cache": {
             "max_open_documents": 2,
+        },
+        "zip_cache": {
+            "max_entries": 8,
         },
         "security": {
             "allowed_fetch_hosts": list(DEFAULT_ALLOWED_FETCH_HOSTS),
@@ -160,6 +164,10 @@ def cover_fetch_timeout() -> int:
     return int(get_config().get("download", {}).get("cover_fetch_timeout", 5))
 
 
+def download_max_concurrent() -> int:
+    return max(1, int(get_config().get("download", {}).get("max_concurrent", 3)))
+
+
 def heartbeat_shutdown_seconds() -> int:
     return int(get_config().get("heartbeat", {}).get("shutdown_after_idle_seconds", 180))
 
@@ -182,6 +190,10 @@ def search_rebuild_on_startup() -> bool:
 
 def pdf_cache_max_open_documents() -> int:
     return int(get_config().get("pdf_cache", {}).get("max_open_documents", 2))
+
+
+def zip_cache_max_entries() -> int:
+    return max(1, int(get_config().get("zip_cache", {}).get("max_entries", 8)))
 
 
 def allowed_fetch_hosts() -> list[str]:

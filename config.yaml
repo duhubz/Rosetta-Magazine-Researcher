@@ -21,6 +21,7 @@ download:
   timeout_seconds: 60
   catalog_fetch_timeout: 10
   cover_fetch_timeout: 5
+  max_concurrent: 3  # Max concurrent downloads for bulk/update-all queues
 
 search:
   index_file: .rosetta_index.db   # SQLite FTS5 index, stored inside the data_dir
@@ -28,6 +29,9 @@ search:
 
 pdf_cache:
   max_open_documents: 2  # LRU size for open PDF handles (per-document locking)
+
+zip_cache:
+  max_entries: 8  # LRU size for parsed partner ZIP bundles
 
 heartbeat:
   shutdown_after_idle_seconds: 180  # Failsafe: exit if nothing has pinged for this long (browser crash)

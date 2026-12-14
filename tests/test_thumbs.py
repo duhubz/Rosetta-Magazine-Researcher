@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pymupdf
 
-from app.services import metadata
+from app.services import metadata, pdf_cache
 
 
 def _make_pdf(path: Path, pages: int = 1) -> Path:
@@ -56,6 +56,7 @@ def test_thumb_invalidates_on_pdf_change(client, workspace):
     assert len(old_dirs) == 1
     old_dir = old_dirs[0]
 
+    pdf_cache.evict(pdf)
     _make_pdf(pdf, pages=2)
     os.utime(pdf, ns=(pdf.stat().st_atime_ns, pdf.stat().st_mtime_ns + 1_000_000))
     response = client.get("/api/thumb?mag=Folder/Issue.pdf&page=0")

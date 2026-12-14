@@ -7,6 +7,7 @@ under the same /api prefix as the read-only blueprint in api.py.
 import json
 import logging
 import os
+import re
 import threading
 import zipfile
 from pathlib import Path
@@ -23,12 +24,14 @@ from app.services import (
     rendering,
     search_index,
     state,
+    zip_cache,
     zip_utils,
 )
 from app.utils import atomic_write_text, get_safe_path
 
 logger = logging.getLogger(__name__)
 bp = Blueprint("api_write", __name__)
+_BOOKMARKS_LOCK = threading.Lock()
 
 # Same no-cache policy as the read-only API blueprint.
 bp.after_request(add_no_cache_headers)
@@ -57,9 +60,10 @@ def save_text() -> Response:
         pdf_path = Path(get_safe_path(rel_path))
     except ValueError as e:
         return jsonify({"error": "Bad request", "detail": str(e)}), 400
-    new_page_content = (
-        f"{data['jp']}\n\n#GA-TRANSLATION\n{data['en']}\n\n#GA-SUMMARY\n{data['sum']}"
-    )
+    jp_part = str(data["jp"])
+    if not re.match(r"^\s*#\s?GA-TRANSCRIPTION\b", jp_part, re.IGNORECASE):
+        jp_part = f"#GA-TRANSCRIPTION\n{jp_part}"
+    new_page_content = f"{jp_part}\n\n#GA-TRANSLATION\n{data['en']}\n\n#GA-SUMMARY\n{data['sum']}"
 
     try:
         with state.write_in_progress():
@@ -97,7 +101,7 @@ def save_text() -> Response:
                 else:
                     zip_updates[master_filename] = new_master
             else:
-                content_h = f"#GA-TRANSCRIPTION\n{new_page_content}"
+                content_h = new_page_content
                 if partner_zip:
                     target = f"{pdf_path.stem}_p{str(page_num).zfill(3)}.txt"
                     zip_updates[target] = content_h
@@ -129,6 +133,7 @@ def save_text() -> Response:
             # Single atomic ZIP rewrite for all collected member updates.
             if partner_zip and zip_updates:
                 zip_utils.update_zip_contents(partner_zip, zip_updates)
+                zip_cache.evict(partner_zip)
 
             metadata.load_metadata_cache()
             # Keep the FTS5 search index in sync with the edited magazine.
@@ -144,26 +149,37 @@ def save_text() -> Response:
 def bookmarks_handler() -> Response:
     """Handles retrieval, creation, and deletion of page bookmarks."""
     bookmarks_file = cfg.bookmarks_file()
-    if not bookmarks_file.exists():
-        atomic_write_text(bookmarks_file, "{}")
+    with _BOOKMARKS_LOCK:
+        if request.method == "GET":
+            if not bookmarks_file.exists():
+                return jsonify({})
+            return jsonify(json.loads(bookmarks_file.read_text(encoding="utf-8")))
 
-    bks = json.loads(bookmarks_file.read_text(encoding="utf-8"))
-
-    if request.method == "POST":
-        d = request.get_json(silent=True) or {}
-        if not d.get("mag") or not d.get("page"):
-            return jsonify({"error": "Bad request", "detail": "'mag' and 'page' are required."}), (
-                400
+        if request.method == "POST":
+            d = request.get_json(silent=True) or {}
+            if not d.get("mag") or not d.get("page"):
+                return jsonify(
+                    {"error": "Bad request", "detail": "'mag' and 'page' are required."}
+                ), 400
+            bks = (
+                json.loads(bookmarks_file.read_text(encoding="utf-8"))
+                if bookmarks_file.exists()
+                else {}
             )
-        bks[f"{d['mag']}_{d['page']}"] = d
-    elif request.method == "DELETE":
-        key = request.args.get("key")
-        if key in bks:
-            del bks[key]
+            bks[f"{d['mag']}_{d['page']}"] = d
+        else:  # DELETE
+            key = request.args.get("key")
+            bks = (
+                json.loads(bookmarks_file.read_text(encoding="utf-8"))
+                if bookmarks_file.exists()
+                else {}
+            )
+            if key in bks:
+                del bks[key]
 
-    with state.write_in_progress():
-        atomic_write_text(bookmarks_file, json.dumps(bks))
-    return jsonify(bks)
+        with state.write_in_progress():
+            atomic_write_text(bookmarks_file, json.dumps(bks))
+        return jsonify(bks)
 
 
 @bp.route("/download", methods=["POST"])
@@ -184,6 +200,54 @@ def start_download() -> Response:
         ).start()
         return jsonify({"status": "started"})
     return jsonify({"error": "Item not found in catalog"}), 404
+
+
+@bp.route("/download/bulk", methods=["POST"])
+def start_bulk_download() -> Response:
+    """Queues multiple catalog downloads on the bounded download pool."""
+    payload = request.get_json(silent=True) or {}
+    ids = payload.get("ids")
+    mode = payload.get("mode", "full")
+    if not isinstance(ids, list) or not ids or any(not isinstance(i, str) or not i for i in ids):
+        return jsonify(
+            {"error": "Bad request", "detail": "'ids' must be a non-empty list of strings."}
+        ), 400
+    if mode not in ("full", "text"):
+        return jsonify({"error": "Bad request", "detail": "'mode' must be 'full' or 'text'."}), 400
+
+    catalog_data = catalog.get_all_catalogs(force_refresh=False)
+    by_id = {entry["id"]: entry for entry in catalog_data if entry.get("id")}
+    matched_items = []
+    not_found = []
+    for item_id in dict.fromkeys(ids):
+        item = by_id.get(item_id)
+        if item:
+            matched_items.append(item)
+        else:
+            not_found.append(item_id)
+
+    if not matched_items:
+        return jsonify({"error": "No matching items found in catalog", "not_found": not_found}), 404
+
+    queued = download.submit_bulk_downloads(matched_items, mode=mode)
+    return jsonify({"status": "started", "queued": queued, "not_found": not_found})
+
+
+@bp.route("/download/cancel", methods=["POST"])
+def cancel_downloads() -> Response:
+    """Cooperatively cancels queued bulk downloads (active writes finish cleanly)."""
+    payload = request.get_json(silent=True) or {}
+    ids = None
+    if "ids" in payload and payload["ids"] is not None:
+        raw_ids = payload["ids"]
+        if not isinstance(raw_ids, list) or any(not isinstance(i, str) or not i for i in raw_ids):
+            return jsonify(
+                {"error": "Bad request", "detail": "'ids' must be a list of non-empty strings."}
+            ), 400
+        ids = raw_ids or None
+
+    cancelled = download.cancel_downloads(ids)
+    return jsonify({"status": "cancelled", "cancelled": cancelled})
 
 
 @bp.route("/uninstall", methods=["POST"])
@@ -207,9 +271,19 @@ def uninstall_mag() -> Response:
             pdf_cache.evict(pdf_path)
         partner_zip = metadata.get_partner_zip(target_rel_path)
         if partner_zip and partner_zip.exists():
+            zip_cache.evict(partner_zip)
             os.remove(partner_zip)
         for txt in pdf_path.parent.glob(f"{pdf_path.stem}_p*.txt"):
             os.remove(txt)
+        for sidecar in (
+            pdf_path.parent / f"{pdf_path.stem}_COMPLETE.txt",
+            pdf_path.parent / rendering.coordinates_filename(pdf_path),
+            pdf_path.with_name(f"{pdf_path.stem}.metadata.txt"),
+            pdf_path.parent / f"{pdf_path.stem}_ARTICLE_MAP.json",
+        ):
+            if sidecar.exists():
+                os.remove(sidecar)
+        rendering.remove_thumbnails(target_rel_path)
         if pdf_path.exists():
             os.remove(pdf_path)
 

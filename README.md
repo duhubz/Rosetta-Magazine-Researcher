@@ -61,6 +61,7 @@ Rosetta features a **spatial mapping engine**. If an issue includes a coordinate
 *   **👁️ Zones Toggle:** See a "heat map" of exactly where the AI detected text on the page.
 *   **Native Zoom & Pan:** Use the **🔍+** and **🔍-** buttons, or hold **Ctrl + Mouse Wheel** to zoom toward your cursor. You can also type an exact percentage (30–500%) into the zoom box in the toolbar and press **Enter**, or press **Ctrl + 0** to reset to 100%. The scan automatically re-renders at higher zoom levels so it stays sharp instead of getting blurry.
 *   **⊞ Page Grid:** Click the **⊞** button next to the page arrows to open a thumbnail grid of every page — click any thumbnail to jump straight to that page. Fully keyboard navigable (arrow keys + Enter).
+*   **📑 Articles / TOC:** When an issue includes an `_ARTICLE_MAP.json` table of contents, a collapsible **Articles / TOC** panel appears in the text sidebar and the Page Grid so you can jump directly to any article's start page.
 *   **Formatting:** Click the **MD** button to toggle between formatted markdown and raw text.
 *   **Font Size & Theme:** Use the slider at the bottom to adjust text size, and the ☀️ button to switch between Dark and Light mode.
 *   **Bookmarks:** Click the ⭐ button to save your current page. You can add custom tags to your bookmarks to easily filter them in the Bookmarks sidebar tab!
@@ -69,11 +70,11 @@ Rosetta features a **spatial mapping engine**. If an issue includes a coordinate
 ---
 
 ## 🔍 Search & Library Tips
-*   **Advanced Search:** Use quotes for exact phrases (`"action packed"`), a minus sign to exclude words (`-boring`), or asterisks for wildcards (`translat*`).
-*   **Filter by Section:** Use the checkboxes in the sidebar to search *only* summaries or *only* translations.
+*   **Advanced Search:** Use quotes for exact phrases (`"action packed"`), a minus sign to exclude words (`-boring`), or asterisks for wildcards (`translat*`). Japanese / CJK queries automatically support substring matching across multi-character terms and short 1–2 character tokens.
+*   **Filter by Section:** Use the checkboxes in the sidebar to search *only* the checked sections (e.g., summaries or translations) — matching snippets are strictly scoped to the selected sections.
 *   **Spatial Highlights:** When you click a search result, the app auto-scrolls the PDF to the exact location of the word and flashes a **red box** over the text.
-*   **Library Management:** You can **Uninstall** downloaded issues to save hard drive space, or use the **🔄 Update All** button to batch download updates for all your installed magazines at once.
-*   **📄 Text Only Downloads:** Save disk space by downloading just the transcriptions & translations without the large PDF scan. Text-only issues show a **📄 Text Only** badge in your library, and the reader shows the text side without page images. Click **⬇️ Get Full Version** later to add the scanned pages in place — no reinstall needed.
+*   **Library Filters & Management:** Filter directly by publisher, media type, tags, languages, or date range even without entering a magazine name, or click **✕ Clear Filters** to reset. You can **Uninstall** downloaded issues to save hard drive space, or use **🔄 Update All** to queue updates with bounded concurrency, live progress, and Cancel support.
+*   **📄 Text Only Downloads:** Save disk space by downloading just the transcriptions & translations without the large PDF scan — individually or in bulk via **📄 Download All Text** / **Download Filtered Text** (with Cancel). Text-only issues show a **📄 Text Only** badge in your library, and the reader lets you click **⬇️ Download Full Version (PDF)** in place to fetch scanned pages without leaving the page.
 *   **Adult Content:** In the library, magazines tagged as 18+/NSFW are hidden by default. Check the "18+ Content" box in the library to view them.
 
 ### Advanced Date Searching
@@ -110,7 +111,7 @@ The entire app can be driven from the keyboard: the library grid, search results
 Click the **✏️ Edit** button in the toolbar to begin improving a page. If you prefer to edit files manually on your computer (instead of using the Editor), navigate to the **Magazines** subfolder and edit the txt file of the magazine with your text editor of choice.
 
 ### 📝 Content & Metadata
-*   **Sections:** Each page has **Transcription** (Original), **Translation**, and **Summary** you can quickly edit.
+*   **Sections & Parity Check:** Each page has **Transcription** (Original), **Translation**, and **Summary** you can quickly edit. Edit Mode also displays a live **JP/EN block-count parity warning** badge whenever your original and translation paragraph counts differ so you can catch misaligned edits before saving.
 *   **Visual Editor:** Click the **Open Editor** button on any section for a full-screen Markdown experience with a live preview side-by-side of that section.
 *   **Markdown:** Supports tables, bolding, and lists. Ensure the **MD** button is enabled (Default behavior) to see the final formatted result.
 *   **Magazine Metadata:** Click **Edit Metadata** at the bottom of the content area to update searchable fields (Publisher, Date, Tags) or add Scanner/Editor credits and URLs.
@@ -164,9 +165,10 @@ Here is how your folder should look (You can also use multiple subfolders if you
   └── 📁 Super Mario Magazine
        ├── Super_Mario_01.pdf           <-- The scanned magazine
        ├── Super_Mario_01.zip           <-- (Optional) ZIP containing files below
-       ├── Super_Mario_01_COMPLETE.txt  <-- Recommended: Master translation file
+       ├── Super_Mario_01_COMPLETE.txt     <-- Recommended: Master translation file
        ├── Super_Mario_01_COORDINATES.json <-- Spatial mapping data
-       └── metadata.txt                 <-- Magazine details (Optional)
+       ├── Super_Mario_01_ARTICLE_MAP.json <-- (Optional) Issue overview & article TOC
+       └── metadata.txt                    <-- Magazine details (Optional)
 ```
 
 **Text File (_COMPLETE.txt) format:**
@@ -243,6 +245,8 @@ Best for translation groups or creators who continuously release updates.
 - `pdf_filename`: *(Required)* Exact file name the PDF saves as.
 - `pdf_sources`: *(Required)* Array of direct download URLs for the PDF.
 - `zip_filename` & `zip_sources`: *(Optional)* Filename and array of URLs for the transcription/metadata ZIP. If omitted, defaults to `{pdf_stem}_Data.zip`.
+- `pdf_sha256` & `pdf_size`: *(Optional)* Expected hex SHA-256 checksum and byte size for HTTP-downloaded PDFs. If present and mismatched, the download is aborted cleanly without altering existing local files.
+- `zip_sha256` & `zip_size`: *(Optional)* Expected hex SHA-256 checksum and byte size for downloaded Data ZIPs.
 - `version`: Controls the "🔄 Update Available" badge. Compared against local metadata.txt.
 - `tags`: Comma-separated list (`"action, retro"`).
 - `scanner` & `editor`: *(Optional)* Credits for the community members.
@@ -289,6 +293,13 @@ download:
   timeout_seconds: 60      # Timeout for PDF/ZIP downloads
   catalog_fetch_timeout: 10
   cover_fetch_timeout: 5
+  max_concurrent: 3        # Max concurrent downloads in bulk/update-all queues
+
+pdf_cache:
+  max_open_documents: 2    # LRU size for open PDF handles
+
+zip_cache:
+  max_entries: 8           # LRU size for parsed partner ZIP bundles
 
 heartbeat:
   shutdown_after_idle_seconds: 180  # Failsafe: exit if nothing has pinged for this long (browser crash)

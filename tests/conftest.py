@@ -11,7 +11,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import app.config as cfg  # noqa: E402
-from app.services import catalog, pdf_cache, search_index, state  # noqa: E402
+from app.services import catalog, download, pdf_cache, search_index, state, zip_cache  # noqa: E402
 
 
 @pytest.fixture
@@ -36,9 +36,11 @@ def workspace(tmp_path, monkeypatch):
 
 
 def _reset_caches():
-    """Reset all module-level caches/singletons (search index, PDF LRU, catalogs)."""
+    """Reset all module-level caches/singletons (search index, PDF/ZIP LRU, catalogs)."""
     search_index.close_index()
     pdf_cache.close_all()
+    zip_cache.clear()
+    download.reset_bulk_state()
     with catalog._CACHE_LOCK:
         catalog._CATALOG_CACHE.clear()
         catalog._BY_ID = {}

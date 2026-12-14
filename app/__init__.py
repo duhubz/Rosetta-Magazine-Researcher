@@ -4,6 +4,7 @@ Application factory and initialization logic.
 """
 
 import logging
+import mimetypes
 import ssl
 import sys
 import time
@@ -33,11 +34,16 @@ logger = logging.getLogger(__name__)
 # Fix for Linux/Mac SSL certificate errors when fetching catalogs
 ssl._create_default_https_context = lambda: ssl.create_default_context(cafile=certifi.where())
 
+# Ensure .js files are served with a JavaScript MIME type on Windows (registry
+# entries sometimes override .js to text/plain, breaking <script type="module">).
+mimetypes.add_type("application/javascript", ".js")
+
 
 def create_app() -> Flask:
     """
     Creates and configures the Flask application instance.
     """
+    mimetypes.add_type("application/javascript", ".js")
     app = Flask(__name__)
 
     # Verify UI folders exist

@@ -21,12 +21,30 @@ esprima = pytest.importorskip("esprima")
 JS_DIR = Path(__file__).resolve().parents[1] / "app" / "static" / "js"
 
 
+EXPECTED_MODULES = {
+    "api.js",
+    "dialogs.js",
+    "editor.js",
+    "library.js",
+    "main.js",
+    "search.js",
+    "state.js",
+    "viewer.js",
+    "zones.js",
+}
+
+
 def _first_party_js() -> list[Path]:
     return sorted(p for p in JS_DIR.glob("*.js"))
+
+
+def test_expected_es_modules_present() -> None:
+    found = {p.name for p in _first_party_js()}
+    assert found >= EXPECTED_MODULES
 
 
 @pytest.mark.parametrize("js_file", _first_party_js(), ids=lambda p: p.name)
 def test_js_file_parses(js_file: Path) -> None:
     src = js_file.read_text(encoding="utf-8")
     shimmed = src.replace("?.", ".").replace("??=", "=").replace("??", "||")
-    esprima.parseScript(shimmed)
+    esprima.parseModule(shimmed)

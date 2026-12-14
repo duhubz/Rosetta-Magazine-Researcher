@@ -483,6 +483,91 @@ body.light-mode .metadata-field input, body.light-mode .metadata-field textarea 
 .editor-modal-content .ProseMirror { font-size: 17px; line-height: 1.7; }
 body.light-mode .editor-modal-content .toastui-editor-defaultUI:not(.toastui-editor-dark) { background: #fff; }
 
+/* --- ARTICLES / TOC PANEL --- */
+.toc-panel {
+    margin: 10px 12px 6px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--box);
+    flex-shrink: 0;
+}
+#thumb-overlay .toc-panel {
+    margin: 0 0 12px 0;
+}
+.toc-summary {
+    padding: 8px 10px;
+    font-size: 12px;
+    font-weight: bold;
+    color: var(--accent);
+    cursor: pointer;
+    user-select: none;
+}
+.toc-body {
+    padding: 0 10px 10px;
+    max-height: 220px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.toc-overview {
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--text);
+    opacity: 0.85;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 6px;
+}
+.toc-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.toc-item {
+    display: block;
+    width: 100%;
+    text-align: left;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    color: var(--text);
+    padding: 6px 8px;
+    font-size: 12px;
+    line-height: 1.35;
+    cursor: pointer;
+    font-family: inherit;
+}
+.toc-item:hover {
+    border-color: var(--accent);
+}
+.toc-item.current {
+    border-color: var(--accent);
+    background: rgba(138, 180, 248, 0.12);
+}
+.toc-pages {
+    font-weight: bold;
+    color: var(--accent);
+}
+.toc-cat {
+    font-size: 11px;
+    color: #9aa0a6;
+}
+
+.parity-warning {
+    font-size: 11px;
+    font-weight: 600;
+    color: #fde68a;
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    border-radius: 4px;
+    padding: 3px 8px;
+}
+body.light-mode .parity-warning {
+    color: #92400e;
+    background: rgba(245, 158, 11, 0.16);
+    border-color: rgba(217, 119, 6, 0.5);
+}
+
 /* --- RESPONSIVE MEDIA QUERIES --- */
 @media (max-width: 1000px) {
     .controls { border-radius: 25px; padding: 15px; }
@@ -512,3 +597,4 @@ select:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 .spatial-box:focus-visible { opacity: 1; outline: 2px solid var(--accent); outline-offset: 2px; }
 .lib-card:focus-visible { border-color: var(--accent); }
 .thumb-tile:focus-visible { border-color: var(--accent); }
+.toc-item:focus-visible { border-color: var(--accent); }

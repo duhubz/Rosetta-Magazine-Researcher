@@ -158,9 +158,10 @@ def start_heartbeat_monitor() -> None:
                 # Release cached resources before the hard exit: open PDF
                 # handles and the search-index SQLite connection (flushes WAL).
                 try:
-                    from app.services import pdf_cache, search_index
+                    from app.services import pdf_cache, search_index, zip_cache
 
                     pdf_cache.close_all()
+                    zip_cache.clear()
                     search_index.close_index()
                 except Exception as e:
                     # Best-effort cleanup just before os._exit; nothing to do

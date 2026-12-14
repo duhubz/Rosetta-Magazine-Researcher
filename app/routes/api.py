@@ -159,6 +159,7 @@ def get_text() -> Response:
     # Raw metadata for the visual editor + spatial coordinates for highlighting
     raw_meta = metadata.read_raw_metadata(pdf_path, partner_zip)
     coords_data = rendering.get_page_coordinates(pdf_path, partner_zip, int(pg))
+    article_map = metadata.get_article_map(pdf_path, partner_zip)
 
     return jsonify(
         {
@@ -169,6 +170,7 @@ def get_text() -> Response:
             "metadata": state.METADATA_CACHE.get(mag_rel_path, {}),
             "raw_meta": raw_meta,
             "coordinates": coords_data,
+            "article_map": article_map,
         }
     )
 

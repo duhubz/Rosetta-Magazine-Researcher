@@ -79,6 +79,7 @@
                 <div class="section-title-row">
                     <span class="section-label">Translation</span>
                     <div class="section-actions">
+                        <span id="edit-parity-warning" class="parity-warning" role="status" aria-live="polite" style="display:none;"></span>
                         <button class="section-action-btn" type="button" onclick="openContentEditor('en')">Open Editor</button>
                     </div>
                 </div>
@@ -123,6 +124,11 @@
                 <button id="tab-search" class="tab active" type="button" role="tab" aria-selected="true" aria-controls="panel-search" onclick="showTab('search')">SEARCH</button>
                 <button id="tab-bookmarks" class="tab" type="button" role="tab" aria-selected="false" aria-controls="panel-bookmarks" onclick="showTab('bookmarks')">BOOKMARKS</button>
             </div>
+
+            <details id="sidebar-toc" class="toc-panel" style="display:none;">
+                <summary class="toc-summary">📑 Articles / TOC</summary>
+                <div id="sidebar-toc-body" class="toc-body"></div>
+            </details>
             
             <!-- Search Panel -->
             <div id="panel-search" class="sidebar-content" role="tabpanel" aria-labelledby="tab-search">
@@ -182,9 +188,19 @@
             <div style="display:flex; justify-content: space-between; align-items: center;">
                 <h2 id="library-title" style="margin:0; color:var(--accent);">📚 Community Library</h2>
                 <div style="display:flex; gap: 10px;">
+                    <button id="lib-bulk-text-btn" class="ctrl-btn" type="button" style="background:#1a73e8; color:#fff; display:none;" onclick="startBulkTextDownload()">📄 Download All Text</button>
                     <button id="lib-update-all-btn" class="ctrl-btn" style="background:#ff9800; color:#000; display:none;" onclick="updateAllIssues()">🔄 Update All</button>
                     <button class="ctrl-btn" style="background:#444;" onclick="toggleLibrary()">✕ Close Library</button>
                 </div>
+            </div>
+
+            <div id="lib-bulk-progress" style="display:none; align-items:center; gap:12px; background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:10px 14px;">
+                <span id="lib-bulk-status" style="font-size:12px; color:var(--accent); font-weight:bold; white-space:nowrap;">Completed 0 / 0</span>
+                <div class="progress-container" style="flex:1; margin-top:0;" role="progressbar" aria-label="Bulk download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                    <div class="progress-bar" id="lib-bulk-bar"></div>
+                    <div class="progress-text" id="lib-bulk-txt">0 / 0</div>
+                </div>
+                <button id="lib-bulk-cancel-btn" class="ctrl-btn" type="button" style="background:#dc3545; color:#fff;" onclick="cancelBulkDownload()">Cancel</button>
             </div>
             
             <div class="lib-filter-bar" style="gap:10px; font-size:13px;">
@@ -194,29 +210,30 @@
                 </div>
                 <datalist id="lib-mag-datalist"></datalist>
 
-                <input type="text" id="lib-filter-pub" aria-label="Filter by publisher" list="lib-pub-datalist" style="width:140px; box-sizing:border-box;" placeholder="Publisher" onkeyup="filterLibrary()">
+                <input type="text" id="lib-filter-pub" aria-label="Filter by publisher" list="lib-pub-datalist" style="width:140px; box-sizing:border-box;" placeholder="Publisher" oninput="filterLibrary()">
                 <datalist id="lib-pub-datalist"></datalist>
 
-                <input type="text" id="lib-filter-media" aria-label="Filter by media type" list="lib-media-datalist" style="width:110px; box-sizing:border-box;" placeholder="Media Type" onkeyup="filterLibrary()">
+                <input type="text" id="lib-filter-media" aria-label="Filter by media type" list="lib-media-datalist" style="width:110px; box-sizing:border-box;" placeholder="Media Type" oninput="filterLibrary()">
                 <datalist id="lib-media-datalist"></datalist>
 
-                <input type="text" id="lib-filter-tags" aria-label="Filter by subject tags" list="lib-tags-datalist" style="width:120px; box-sizing:border-box;" placeholder="Subject Tags" onkeyup="filterLibrary()">
+                <input type="text" id="lib-filter-tags" aria-label="Filter by subject tags" list="lib-tags-datalist" style="width:120px; box-sizing:border-box;" placeholder="Subject Tags" oninput="filterLibrary()">
                 <datalist id="lib-tags-datalist"></datalist>
 
-                <input type="text" id="lib-filter-orig" aria-label="Filter by original language" list="lib-orig-datalist" style="width:100px; box-sizing:border-box;" placeholder="Original Language" onkeyup="filterLibrary()">
+                <input type="text" id="lib-filter-orig" aria-label="Filter by original language" list="lib-orig-datalist" style="width:100px; box-sizing:border-box;" placeholder="Original Language" oninput="filterLibrary()">
                 <datalist id="lib-orig-datalist"></datalist>
 
-                <input type="text" id="lib-filter-trans" aria-label="Filter by translated language" list="lib-trans-datalist" style="width:105px; box-sizing:border-box;" placeholder="Translated Language" onkeyup="filterLibrary()">
+                <input type="text" id="lib-filter-trans" aria-label="Filter by translated language" list="lib-trans-datalist" style="width:105px; box-sizing:border-box;" placeholder="Translated Language" oninput="filterLibrary()">
                 <datalist id="lib-trans-datalist"></datalist>
 
                 <div style="display:flex; gap:5px;">
-                    <input type="text" id="lib-date-start" aria-label="Start date" style="width:95px; box-sizing:border-box;" placeholder="Start Date" onblur="formatSearchDate(this, 'start'); filterLibrary()" onkeypress="if(event.key==='Enter'){formatSearchDate(this, 'start'); filterLibrary();}">
-                    <input type="text" id="lib-date-end" aria-label="End date" style="width:95px; box-sizing:border-box;" placeholder="End Date" onblur="formatSearchDate(this, 'end'); filterLibrary()" onkeypress="if(event.key==='Enter'){formatSearchDate(this, 'end'); filterLibrary();}">
+                    <input type="text" id="lib-date-start" aria-label="Start date" style="width:95px; box-sizing:border-box;" placeholder="Start Date" oninput="if(!this.value) filterLibrary()" onblur="formatSearchDate(this, 'start'); filterLibrary()" onkeypress="if(event.key==='Enter'){formatSearchDate(this, 'start'); filterLibrary();}">
+                    <input type="text" id="lib-date-end" aria-label="End date" style="width:95px; box-sizing:border-box;" placeholder="End Date" oninput="if(!this.value) filterLibrary()" onblur="formatSearchDate(this, 'end'); filterLibrary()" onkeypress="if(event.key==='Enter'){formatSearchDate(this, 'end'); filterLibrary();}">
                 </div>
                 
-                <div style="display:flex; gap:10px; margin-left:auto;">
+                <div style="display:flex; gap:10px; margin-left:auto; align-items:center;">
                     <label class="check-item"><input type="checkbox" id="lib-filter-adult" onchange="filterLibrary()"> 18+ Content</label>
                     <label class="check-item"><input type="checkbox" id="lib-filter-installed" onchange="filterLibrary()"> Hide Installed</label>
+                    <button id="lib-clear-filters-btn" class="ctrl-btn" type="button" style="display:none; background:#444;" onclick="clearAllLibraryFilters()">✕ Clear Filters</button>
                 </div>
             </div>
         </div>
@@ -472,12 +489,16 @@
         <div class="modal-content thumb-modal" role="dialog" aria-modal="true" aria-labelledby="thumb-modal-title" onclick="event.stopPropagation()">
             <button class="close-modal" type="button" aria-label="Close" onclick="closeThumbGrid()">×</button>
             <h2 id="thumb-modal-title">Pages</h2>
+            <details id="thumb-toc" class="toc-panel" open style="display:none;">
+                <summary class="toc-summary">📑 Articles / TOC</summary>
+                <div id="thumb-toc-body" class="toc-body"></div>
+            </details>
             <div id="thumb-grid"></div>
         </div>
     </div>
 
     <!-- Application Script -->
-    <script src="{{ url_for('static', filename='js/main.js') }}"></script>
+    <script type="module" src="{{ url_for('static', filename='js/main.js') }}"></script>
     
 </body>
 </html>

@@ -25,17 +25,29 @@ import time
 from pathlib import Path
 
 import app.config as cfg
-from app.services import metadata, state, zip_utils
-from app.services.text_utils import split_pages
+from app.services import metadata, state
+from app.services.text_utils import split_sections
 
 logger = logging.getLogger(__name__)
+
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
 CREATE VIRTUAL TABLE IF NOT EXISTS pages USING fts5(
     pdf_path UNINDEXED,
     page UNINDEXED,
-    text,
+    jp,
+    en,
+    summary,
     tokenize='unicode61 remove_diacritics 2'
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS pages_cjk USING fts5(
+    pdf_path UNINDEXED,
+    page UNINDEXED,
+    jp,
+    en,
+    summary,
+    tokenize='trigram'
 );
 CREATE TABLE IF NOT EXISTS index_meta (
     pdf_path TEXT PRIMARY KEY,
@@ -73,7 +85,17 @@ def open_index() -> sqlite3.Connection:
     conn = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
-    conn.executescript(_SCHEMA)
+    ver = conn.execute("PRAGMA user_version").fetchone()[0]
+    if ver != SCHEMA_VERSION:
+        # Schema upgraded (e.g. single-column v1 -> multi-column + trigram v2):
+        # drop legacy tables so refresh_stale() performs a clean rebuild once.
+        conn.execute("DROP TABLE IF EXISTS pages")
+        conn.execute("DROP TABLE IF EXISTS pages_cjk")
+        conn.execute("DROP TABLE IF EXISTS index_meta")
+        conn.executescript(_SCHEMA)
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    else:
+        conn.executescript(_SCHEMA)
     return conn
 
 
@@ -124,62 +146,10 @@ def close_index() -> None:
 
 def _collect_pages(pdf_rel_path: str) -> tuple[dict[int, str], float]:
     """
-    Reads all transcription text for one magazine and the newest source mtime.
-
-    Mirrors the source priority used by the viewer (metadata service):
-    loose _COMPLETE.txt master > loose _pNNN.txt page files > partner ZIP
-    (master member, then page members).
-
-    Returns:
-        tuple: ({page_number: text}, most_recent_source_mtime)
+    Reads all transcription text for one magazine and the newest source mtime
+    using the shared source-precedence helper in metadata.py.
     """
-    import re
-    import zipfile
-
-    data_dir = cfg.data_dir()
-    pdf_path = data_dir / pdf_rel_path
-    pages: dict[int, str] = {}
-    mtimes: list[float] = []
-
-    master_file = pdf_path.parent / f"{pdf_path.stem}_COMPLETE.txt"
-    master_exists = master_file.exists()
-
-    if master_exists:
-        mtimes.append(master_file.stat().st_mtime)
-        pages.update(split_pages(master_file.read_text(encoding="utf-8", errors="ignore")))
-    else:
-        pattern = re.compile(rf"^{re.escape(pdf_path.stem)}_p(\d+)\.txt$", re.IGNORECASE)
-        for txt in pdf_path.parent.glob(f"{pdf_path.stem}_p*.txt"):
-            m = pattern.search(txt.name)
-            if m:
-                mtimes.append(txt.stat().st_mtime)
-                pages[int(m.group(1))] = txt.read_text(encoding="utf-8", errors="ignore")
-
-    partner_zip = metadata.get_partner_zip(pdf_rel_path)
-    if partner_zip and not master_exists:
-        try:
-            mtimes.append(partner_zip.stat().st_mtime)
-            with zipfile.ZipFile(partner_zip, "r") as z:
-                names = z.namelist()
-                master_zname = zip_utils.find_member_by_basename(z, f"{pdf_path.stem}_COMPLETE.txt")
-                if master_zname:
-                    zip_pages = split_pages(z.read(master_zname).decode("utf-8", errors="ignore"))
-                    for p_num, p_text in zip_pages.items():
-                        pages.setdefault(p_num, p_text)  # loose page files win
-                else:
-                    pattern = re.compile(
-                        rf"^{re.escape(pdf_path.stem)}_p(\d+)\.txt$", re.IGNORECASE
-                    )
-                    for zname in names:
-                        m = pattern.search(zname.split("/")[-1])
-                        if m:
-                            pages.setdefault(
-                                int(m.group(1)), z.read(zname).decode("utf-8", errors="ignore")
-                            )
-        except Exception as e:
-            logger.warning(f"Could not read partner ZIP for {pdf_rel_path}: {e}")
-
-    return pages, max(mtimes, default=0.0)
+    return metadata.collect_transcription_pages(pdf_rel_path)
 
 
 # --- Index maintenance -------------------------------------------------------
@@ -197,10 +167,19 @@ def index_magazine(conn: sqlite3.Connection, pdf_rel_path: str) -> None:
         if own_txn:
             conn.execute("BEGIN IMMEDIATE")
         try:
+            rows = [
+                (pdf_rel_path, p_num, *split_sections(text))
+                for p_num, text in sorted(pages.items())
+            ]
             conn.execute("DELETE FROM pages WHERE pdf_path = ?", (pdf_rel_path,))
+            conn.execute("DELETE FROM pages_cjk WHERE pdf_path = ?", (pdf_rel_path,))
             conn.executemany(
-                "INSERT INTO pages (pdf_path, page, text) VALUES (?, ?, ?)",
-                [(pdf_rel_path, p_num, text) for p_num, text in sorted(pages.items())],
+                "INSERT INTO pages (pdf_path, page, jp, en, summary) VALUES (?, ?, ?, ?, ?)",
+                rows,
+            )
+            conn.executemany(
+                "INSERT INTO pages_cjk (pdf_path, page, jp, en, summary) VALUES (?, ?, ?, ?, ?)",
+                rows,
             )
             conn.execute(
                 "INSERT INTO index_meta (pdf_path, mtime, indexed_at) VALUES (?, ?, ?) "
@@ -223,6 +202,7 @@ def remove_magazine(conn: sqlite3.Connection, pdf_rel_path: str) -> None:
             conn.execute("BEGIN IMMEDIATE")
         try:
             conn.execute("DELETE FROM pages WHERE pdf_path = ?", (pdf_rel_path,))
+            conn.execute("DELETE FROM pages_cjk WHERE pdf_path = ?", (pdf_rel_path,))
             conn.execute("DELETE FROM index_meta WHERE pdf_path = ?", (pdf_rel_path,))
             if own_txn:
                 conn.execute("COMMIT")
@@ -243,6 +223,7 @@ def rebuild_all(conn: sqlite3.Connection) -> None:
         conn.execute("BEGIN IMMEDIATE")
         try:
             conn.execute("DELETE FROM pages")
+            conn.execute("DELETE FROM pages_cjk")
             conn.execute("DELETE FROM index_meta")
             for rel_path in mags:
                 index_magazine(conn, rel_path)
@@ -289,25 +270,7 @@ def refresh_stale(conn: sqlite3.Connection) -> None:
 
 def _collect_pages_mtime_only(pdf_rel_path: str) -> tuple[None, float]:
     """Computes the newest source mtime without reading file contents."""
-    import re
-
-    data_dir = cfg.data_dir()
-    pdf_path = data_dir / pdf_rel_path
-    mtimes: list[float] = []
-
-    master_file = pdf_path.parent / f"{pdf_path.stem}_COMPLETE.txt"
-    if master_file.exists():
-        mtimes.append(master_file.stat().st_mtime)
-    else:
-        pattern = re.compile(rf"^{re.escape(pdf_path.stem)}_p(\d+)\.txt$", re.IGNORECASE)
-        for txt in pdf_path.parent.glob(f"{pdf_path.stem}_p*.txt"):
-            if pattern.search(txt.name):
-                mtimes.append(txt.stat().st_mtime)
-        partner_zip = metadata.get_partner_zip(pdf_rel_path)
-        if partner_zip:
-            mtimes.append(partner_zip.stat().st_mtime)
-
-    return None, max(mtimes, default=0.0)
+    return None, metadata.get_transcription_source_mtime(pdf_rel_path)
 
 
 # --- Convenience wrappers (used by routes / workers) --------------------------
