@@ -4,14 +4,15 @@ download SHA-256/size integrity verification, and version bump."""
 from __future__ import annotations
 
 import hashlib
+import json
 import mimetypes
 import zipfile
 from pathlib import Path
 
 import app.config as cfg
 import app.version
-from app import create_app
-from app.services import download, metadata, state, zip_cache
+from app import create_app, run_app
+from app.services import download, metadata, search, search_index, state, zip_cache
 
 
 def _make_zip_bytes(members: dict[str, str]) -> bytes:
@@ -292,3 +293,154 @@ def test_download_integrity_local_pdf_skips_pdf_hash_check(
 
 def test_version_bumped_to_2_1_0():
     assert app.version.__version__ == "2.1.0"
+
+
+# --- 5. Fast startup indexing & ZIP metadata scan optimizations --------------
+
+
+def test_zip_read_raw_meta_avoids_full_bundle_load_and_cache_thrash(workspace, monkeypatch):
+    mag_root = workspace / "Magazines"
+    for idx in range(10):
+        mag_dir = mag_root / f"FastMag_{idx}"
+        mag_dir.mkdir(parents=True)
+        (mag_dir / f"Issue_{idx}.pdf").write_bytes(b"%PDF-1.4")
+        _make_zip(
+            mag_dir / f"Issue_{idx}_Data.zip",
+            {
+                "metadata.txt": f"Magazine Name: Fast Mag {idx}\nVersion: 1.0\n",
+                f"Issue_{idx}_COMPLETE.txt": f"[[PAGE_001]]\n#GA-TRANSCRIPTION\nPage {idx}",
+                f"Issue_{idx}_COORDINATES.json": json.dumps([{"page": 1, "data": []}]),
+            },
+        )
+
+    zip_cache.clear()
+    bundle_loads = 0
+    real_load = zip_cache._load_bundle
+
+    def counting_load(zip_path, mtime_ns):
+        nonlocal bundle_loads
+        bundle_loads += 1
+        return real_load(zip_path, mtime_ns)
+
+    monkeypatch.setattr(zip_cache, "_load_bundle", counting_load)
+
+    metadata.load_metadata_cache()
+    metadata.load_metadata_cache()
+
+    assert bundle_loads == 0
+    assert len(zip_cache._CACHE) == 0
+    assert len(state.METADATA_CACHE) == 10
+    assert state.METADATA_CACHE["FastMag_0/Issue_0.pdf"]["name"] == "Fast Mag 0"
+
+
+def test_cjk_trigram_index_skips_pure_english_columns(workspace):
+    mag_root = workspace / "Magazines"
+
+    en_dir = mag_root / "EnglishOnly"
+    en_dir.mkdir(parents=True)
+    (en_dir / "Eng.pdf").write_bytes(b"%PDF-1.4")
+    (en_dir / "Eng_COMPLETE.txt").write_text(
+        "[[PAGE_001]]\n#GA-TRANSCRIPTION\nSonic the Hedgehog\n#GA-TRANSLATION\nEnglish text\n#GA-SUMMARY\nRetro review\n",
+        encoding="utf-8",
+    )
+
+    jp_dir = mag_root / "JapaneseMix"
+    jp_dir.mkdir(parents=True)
+    (jp_dir / "Jap.pdf").write_bytes(b"%PDF-1.4")
+    (jp_dir / "Jap_COMPLETE.txt").write_text(
+        "[[PAGE_001]]\n#GA-TRANSCRIPTION\n攻略大全餓狼伝説SPECIAL\n#GA-TRANSLATION\nFatal Fury Special guide\n#GA-SUMMARY\nFighting game summary\n",
+        encoding="utf-8",
+    )
+
+    metadata.load_metadata_cache()
+    search_index.init_index()
+    conn = search_index.get_index()
+
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert (
+        conn.execute(
+            "SELECT count(*) FROM pages_cjk WHERE pdf_path = ?", ("EnglishOnly/Eng.pdf",)
+        ).fetchone()[0]
+        == 0
+    )
+    cjk_row = conn.execute(
+        "SELECT jp, en, summary FROM pages_cjk WHERE pdf_path = ?", ("JapaneseMix/Jap.pdf",)
+    ).fetchone()
+    assert "餓狼伝説" in cjk_row[0]
+    assert cjk_row[1] == ""
+    assert cjk_row[2] == ""
+
+    en_hits, _ = search.search("Sonic", "global", True, True, True, "", "", "", "", "")
+    assert [h["mag"] for h in en_hits] == ["EnglishOnly/Eng.pdf"]
+
+    jp_hits, _ = search.search("餓狼伝説", "global", True, True, True, "", "", "", "", "")
+    assert [h["mag"] for h in jp_hits] == ["JapaneseMix/Jap.pdf"]
+
+
+def test_search_endpoint_includes_indexing_flag_only_when_indexing(client, workspace):
+    mag_dir = workspace / "Magazines" / "IdxMag"
+    mag_dir.mkdir(parents=True)
+    (mag_dir / "Issue.pdf").write_bytes(b"%PDF-1.4")
+    (mag_dir / "Issue_COMPLETE.txt").write_text(
+        "[[PAGE_001]]\n#GA-TRANSCRIPTION\nSearchable token\n", encoding="utf-8"
+    )
+    metadata.load_metadata_cache()
+    search_index.init_index()
+
+    idle_res = client.get("/api/search?q=Searchable&incJp=true&incEn=true&incSum=true")
+    assert idle_res.status_code == 200
+    assert set(idle_res.get_json()) == {"results", "terms_to_highlight"}
+
+    search_index._set_index_status(True, 3, 10)
+    try:
+        active_res = client.get("/api/search?q=Searchable&incJp=true&incEn=true&incSum=true")
+        assert active_res.status_code == 200
+        body = active_res.get_json()
+        assert body["indexing"] is True
+        assert body["index_progress"] == {"done": 3, "total": 10}
+    finally:
+        search_index._set_index_status(False, 0, 0)
+
+
+def test_run_app_uses_background_index_thread_and_browser_timer(monkeypatch):
+    import threading
+
+    from flask import Flask
+
+    calls: list[str] = []
+
+    class FakeTimer:
+        def __init__(self, interval, fn, args=None, kwargs=None):
+            self.interval = interval
+            self.fn = fn
+            self.args = args or []
+            self.kwargs = kwargs or {}
+            self.daemon = False
+
+        def start(self):
+            calls.append(f"timer:{self.interval}:{self.args[0]}")
+
+    monkeypatch.setattr(cfg, "server_dev_mode", lambda: False)
+    monkeypatch.setattr(cfg, "server_port", lambda: 18028)
+    monkeypatch.setattr(metadata, "load_metadata_cache", lambda: calls.append("meta") or {})
+    monkeypatch.setattr(
+        search_index, "start_init_index_thread", lambda: calls.append("index_thread")
+    )
+    monkeypatch.setattr(state, "start_heartbeat_monitor", lambda: calls.append("heartbeat"))
+    monkeypatch.setattr(
+        "app.services.update_check.start_update_check_thread",
+        lambda: calls.append("update_check"),
+    )
+    monkeypatch.setattr(threading, "Timer", FakeTimer)
+    monkeypatch.setattr(Flask, "run", lambda self, **kw: calls.append("flask_run"))
+
+    run_app()
+
+    assert calls == [
+        "meta",
+        "index_thread",
+        "heartbeat",
+        "update_check",
+        "timer:1.0:http://127.0.0.1:18028",
+        "flask_run",
+    ]

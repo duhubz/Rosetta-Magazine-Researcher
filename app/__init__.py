@@ -7,7 +7,7 @@ import logging
 import mimetypes
 import ssl
 import sys
-import time
+import threading
 import webbrowser
 from pathlib import Path
 
@@ -121,12 +121,11 @@ def run_app() -> None:
         logger.info("Starting Rosetta Magazine Researcher")
         metadata.load_metadata_cache()
 
-        # Bring the FTS5 search index up to date (full rebuild on first
-        # launch / empty index, incremental otherwise). Never fatal: on
-        # failure /api/search reports 503 instead of crashing startup.
+        # Bring the FTS5 search index up to date in the background so large
+        # libraries open in the browser immediately instead of stalling startup.
         from app.services import search_index
 
-        search_index.init_index()
+        search_index.start_init_index_thread()
 
         if not dev_mode:
             logger.info("Heartbeat monitor active.")
@@ -134,11 +133,11 @@ def run_app() -> None:
             update_check.start_update_check_thread()
 
     if should_open_browser:
-        # Give the server a second to warm up before opening browser
-        time.sleep(1.5)
         url = f"http://127.0.0.1:{port}"
         logger.info(f"Opening browser at {url}")
-        webbrowser.open(url)
+        browser_timer = threading.Timer(1.0, webbrowser.open, args=[url])
+        browser_timer.daemon = True
+        browser_timer.start()
 
     app.run(
         port=port,

@@ -51,13 +51,36 @@ export async function executeSearch() {
     });
     const container = document.getElementById('search-results');
     container.innerHTML = '';
+
+    if (!data || !Array.isArray(data.results)) {
+        const msg = (data && (data.detail || data.error)) || 'Search temporarily unavailable.';
+        document.getElementById('search-status').textContent = msg;
+        const errDiv = document.createElement('div');
+        errDiv.style.cssText = 'padding:14px; color:#f87171;';
+        errDiv.textContent = msg;
+        container.appendChild(errDiv);
+        return;
+    }
+
+    if (data.indexing) {
+        const prog = data.index_progress || {};
+        const notice = document.createElement('div');
+        notice.style.cssText =
+            'font-size:11px; color:#fde68a; background:rgba(245, 158, 11, 0.14); border:1px solid rgba(245, 158, 11, 0.4); border-radius:4px; padding:6px 8px; margin-bottom:10px;';
+        notice.textContent = `⏳ Updating search index (${prog.done || 0} / ${prog.total || 0} magazines)... results may be incomplete until finished.`;
+        container.appendChild(notice);
+    }
+
     document.getElementById('search-status').textContent =
         data.results.length === 0
             ? 'No matches.'
             : `${data.results.length}${data.results.length >= 200 ? '+' : ''} results found`;
 
     if (data.results.length === 0) {
-        container.innerHTML = '<div style="padding:20px; color:#888;">No matches.</div>';
+        const empty = document.createElement('div');
+        empty.style.cssText = 'padding:20px; color:#888;';
+        empty.textContent = 'No matches.';
+        container.appendChild(empty);
     } else {
         const countLabel = document.createElement('div');
         countLabel.style.fontSize = '11px';

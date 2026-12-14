@@ -104,11 +104,11 @@ def get_partner_zip(pdf_rel_path: str) -> Path | None:
 
 
 def _read_zip_metadata(partner_zip: Path | None) -> dict[str, str]:
-    """Read metadata from a ZIP via zip_cache, returning an empty mapping when unavailable."""
+    """Read metadata from a ZIP via lightweight cache, returning {} when unavailable."""
     if not partner_zip:
         return {}
     try:
-        raw_meta = zip_cache.get_bundle(partner_zip).raw_meta
+        raw_meta = zip_cache.read_raw_meta(partner_zip)
         if raw_meta:
             return parse_metadata(raw_meta)
     except Exception as e:
@@ -132,12 +132,12 @@ def read_raw_metadata(pdf_path: Path, partner_zip: Path | None) -> str:
     """
     Returns the raw metadata.txt content for a magazine ('' when absent).
 
-    Reads from the partner ZIP (cached) when present, otherwise from the loose
+    Reads from the partner ZIP when present, otherwise from the loose
     '<stem>.metadata.txt' file next to the PDF.
     """
     if partner_zip:
         try:
-            return zip_cache.get_bundle(partner_zip).raw_meta
+            return zip_cache.read_raw_meta(partner_zip)
         except Exception as e:
             logger.warning("Could not read metadata.txt from %s: %s", partner_zip, e)
         return ""
@@ -346,7 +346,10 @@ def get_text_page_count(pdf_rel_path: str) -> int:
 
 
 def collect_transcription_pages(
-    pdf_rel_path: str, page_num: int | None = None
+    pdf_rel_path: str,
+    page_num: int | None = None,
+    *,
+    use_cache: bool = True,
 ) -> tuple[dict[int, str], float]:
     """
     Collects transcription pages for a magazine and the newest source mtime.
@@ -359,6 +362,8 @@ def collect_transcription_pages(
 
     When ``page_num`` is provided, only that page is loaded and returned
     (short-circuiting without opening lower-precedence sources once found).
+    Pass ``use_cache=False`` during bulk indexing to avoid thrashing the
+    viewer's full-bundle LRU cache.
     """
     data_dir = cfg.data_dir()
     pdf_path = data_dir / pdf_rel_path
@@ -395,29 +400,34 @@ def collect_transcription_pages(
     if partner_zip:
         try:
             mtimes.append(partner_zip.stat().st_mtime)
-            bundle = zip_cache.get_bundle(partner_zip)
-            stem_key = stem.lower()
-            zip_pages = bundle.complete_pages_by_stem.get(stem_key)
-            if zip_pages:
-                if page_num is not None:
-                    if page_num in zip_pages:
-                        return {page_num: zip_pages[page_num]}, max(mtimes, default=0.0)
-                else:
-                    for p_num, p_text in zip_pages.items():
-                        pages.setdefault(p_num, p_text)
-
-            page_members = bundle.page_members_by_stem.get(stem_key, {})
-            if page_num is not None:
-                member = page_members.get(page_num)
-                if member:
-                    return (
-                        {page_num: zip_cache.read_member_text(partner_zip, member)},
-                        max(mtimes, default=0.0),
-                    )
+            if not use_cache and page_num is None:
+                zip_only_pages = zip_cache.read_transcription_pages(partner_zip, stem)
+                for p_num, p_text in zip_only_pages.items():
+                    pages.setdefault(p_num, p_text)
             else:
-                for p_num, member in page_members.items():
-                    if p_num not in pages:
-                        pages[p_num] = zip_cache.read_member_text(partner_zip, member)
+                bundle = zip_cache.get_bundle(partner_zip)
+                stem_key = stem.lower()
+                zip_pages = bundle.complete_pages_by_stem.get(stem_key)
+                if zip_pages:
+                    if page_num is not None:
+                        if page_num in zip_pages:
+                            return {page_num: zip_pages[page_num]}, max(mtimes, default=0.0)
+                    else:
+                        for p_num, p_text in zip_pages.items():
+                            pages.setdefault(p_num, p_text)
+
+                page_members = bundle.page_members_by_stem.get(stem_key, {})
+                if page_num is not None:
+                    member = page_members.get(page_num)
+                    if member:
+                        return (
+                            {page_num: zip_cache.read_member_text(partner_zip, member)},
+                            max(mtimes, default=0.0),
+                        )
+                else:
+                    for p_num, member in page_members.items():
+                        if p_num not in pages:
+                            pages[p_num] = zip_cache.read_member_text(partner_zip, member)
         except Exception as e:
             # Fall through to any loose pages already collected, recording why the ZIP failed.
             logger.warning("Could not read transcription from %s: %s", partner_zip, e)

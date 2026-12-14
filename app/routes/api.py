@@ -9,6 +9,7 @@ import io
 import logging
 import re
 from pathlib import Path
+from typing import Any
 
 from flask import Blueprint, Response, jsonify, request, send_file
 
@@ -195,7 +196,12 @@ def search() -> Response:
     except search_index.IndexUnavailableError as e:
         logger.warning(f"Search unavailable: {e}")
         return jsonify({"error": "Search index unavailable", "detail": str(e)}), 503
-    return jsonify({"results": results, "terms_to_highlight": highlight_list})
+    payload: dict[str, Any] = {"results": results, "terms_to_highlight": highlight_list}
+    idx_status = search_index.get_index_status()
+    if idx_status["indexing"]:
+        payload["indexing"] = True
+        payload["index_progress"] = {"done": idx_status["done"], "total": idx_status["total"]}
+    return jsonify(payload)
 
 
 @bp.route("/cover/<item_id>")
