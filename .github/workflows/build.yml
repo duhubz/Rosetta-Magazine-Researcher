@@ -95,7 +95,7 @@ jobs:
           - os: windows-latest
           - os: ubuntu-latest
           - os: macos-15-intel
-          - os: macos-15
+          - os: macos-26
 
     runs-on: ${{ matrix.os }}
 
